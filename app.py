@@ -88,53 +88,80 @@ def build_map(cities, departure_airport, show_routes):
     return m
 
 
+def render_events_table(cities):
+    st.dataframe(
+        [
+            {"Date": c["date"], "City": c["city"], "Country": c["country"], "Venue": c["venue"], "Tickets": c["ticket_url"] or None}
+            for c in cities
+        ],
+        column_config={"Tickets": st.column_config.LinkColumn("Tickets", display_text="Buy tickets")},
+        hide_index=True,
+        width="stretch",
+    )
+
+
 def render_flights(cities, departure_airport):
-    st.write("### Flight Options")
     dep_iata = departure_airport["iata"]
-    with st.spinner("Searching for flights..."):
-        for c in cities:
-            dep_date = (c["date"] - timedelta(days=1)).isoformat()
-            ret_date = (c["date"] + timedelta(days=1)).isoformat()
-            st.write(f"**{c['city']}, {c['country']}** - {c['venue']} on {c['date']} | {ticket_link(c)}")
-            st.write(f"Departure: {dep_date}, Return: {ret_date}")
+    st.subheader(f"✈️ Flights from {departure_airport['city']} ({dep_iata})")
+    st.caption("Round trips leave the day before each show and return the day after. Prices are per adult.")
+
+    for c in cities:
+        dep_date = (c["date"] - timedelta(days=1)).isoformat()
+        ret_date = (c["date"] + timedelta(days=1)).isoformat()
+        with st.container(border=True):
+            st.markdown(f"#### {c['city']}, {c['country']}")
+            st.caption(f"🎸 {c['venue']} · 📅 {c['date']:%a %d %b %Y} · {ticket_link(c)}")
 
             airports = get_airports(c["lat"], c["lng"], AIRPORT_RADIUS_KM)
             if not airports:
-                st.write(f"  No known airport within {AIRPORT_RADIUS_KM} km")
+                st.info(f"No known airport within {AIRPORT_RADIUS_KM} km of this venue.")
             for ap in airports:
-                st.write(f"**{dep_iata} → {ap['iata']}**")
+                st.markdown(f"**{dep_iata} → {ap['iata']}** · {ap['name']} ({ap['distance']:.0f} km from venue)")
                 if ap["iata"] == dep_iata:
-                    st.write("  Concert is near your departure airport, no flight needed")
+                    st.success("This show is near your departure airport, so you don't need a flight.")
                     continue
                 link = google_flights_link(dep_iata, ap["iata"], dep_date, ret_date)
-                flights = search_flights(dep_iata, ap["iata"], dep_date, ret_date)
-                for flight in flights[:3]:
-                    st.markdown(f"  • [{format_flight(flight)}]({link})")
-                if not flights:
-                    st.markdown(f"  No flights found via API. **[Search on Google Flights]({link})**")
-            st.write("")
+                with st.spinner(f"Searching {dep_iata} → {ap['iata']}..."):
+                    flights = search_flights(dep_iata, ap["iata"], dep_date, ret_date)
+                if flights:
+                    st.markdown("\n".join(f"- [{format_flight(f)}]({link})" for f in flights[:3]))
+                else:
+                    st.markdown(f"No prices from the API. [Search on Google Flights ↗]({link})")
 
 
 def reset_search():
     st.session_state.flight_search_done = False
 
 
-st.set_page_config(page_title="Concert Map", page_icon="📍")
-
-logo_path = os.path.join(os.path.dirname(__file__), "static", "logo.png")
-if os.path.exists(logo_path):
-    st.image(logo_path, width=600)
-else:
-    st.title("In The Sky Scanner")
-
+st.set_page_config(page_title="In The Sky Scanner", page_icon="✈️", layout="wide")
 st.session_state.setdefault("flight_search_done", False)
 
 # Options are IATA codes (None = no selection), sorted by their display label.
 airport_label = {ap["iata"]: f"{ap['city']} ({ap['iata']}) - {ap['name']}" for ap in MAJOR_AIRPORTS}
 airport_choices = [None] + sorted(airport_label, key=airport_label.get)
 
-departure_airport = AIRPORTS_BY_IATA.get(st.session_state.get("departure_iata"))
+with st.sidebar:
+    st.header("Plan your trip")
+    departure_iata = st.selectbox(
+        "Departure airport",
+        airport_choices,
+        format_func=lambda iata: airport_label[iata] if iata else "Select an airport",
+        key="departure_iata",
+        on_change=reset_search,
+        help="Type to search by city, code or airport name.",
+    )
+    departure_airport = AIRPORTS_BY_IATA.get(departure_iata)
+    if st.button("🔍 Search flights", type="primary", disabled=departure_airport is None, width="stretch"):
+        st.session_state.flight_search_done = True
+    st.caption(f"We search the 3 nearest airports within {AIRPORT_RADIUS_KM} km of each show.")
+
 show_flights = st.session_state.flight_search_done and departure_airport is not None
+
+logo_path = os.path.join(os.path.dirname(__file__), "static", "logo.png")
+if os.path.exists(logo_path):
+    st.image(logo_path, width=600)
+else:
+    st.title("In The Sky Scanner")
 
 try:
     cities = fetch_events(get_secret("BANDSINTOWN_APP_ID", "test"))
@@ -143,32 +170,18 @@ except (requests.RequestException, ValueError) as e:
     st.stop()
 
 if not cities:
-    st.warning("No events with location data found")
+    st.warning("No upcoming shows with a known location.")
     st.stop()
 
-st.success(f"Found {len(cities)} upcoming events")
+st.subheader(f"🎤 {len(cities)} upcoming shows")
+if departure_airport is None:
+    st.info("👈 Pick your departure airport in the sidebar to find flights to each show.")
 
 # returned_objects=[] stops map pans/zooms from rerunning the script (and re-running flight searches).
-st_folium(build_map(cities, departure_airport, show_flights), height=600, use_container_width=True, returned_objects=[])
+st_folium(build_map(cities, departure_airport, show_flights), height=500, use_container_width=True, returned_objects=[])
+st.caption("🔴 Shows · 🟢 Your departure airport · 🔵 Airports near each show (after searching)")
 
-st.write("### Upcoming Events")
-for c in cities:
-    st.write(f"- **{c['venue']}** in {c['city']}, {c['country']} on {c['date']} | {ticket_link(c)}")
+render_events_table(cities)
 
-st.write("### Select Departure Airport")
-st.selectbox(
-    "Choose your departure airport",
-    airport_choices,
-    format_func=lambda iata: airport_label[iata] if iata else "Select an airport",
-    key="departure_iata",
-    on_change=reset_search,
-)
-
-st.write("---")
-
-if not show_flights:
-    if st.button("🔍 Search Flights", type="primary", disabled=departure_airport is None):
-        st.session_state.flight_search_done = True
-        st.rerun()
-else:
+if show_flights:
     render_flights(cities, departure_airport)
